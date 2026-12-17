@@ -89,6 +89,15 @@ python poster_model.py evaluate
 # 4. Build the report table and figure -> results/table1_rmse.png, results/fig_history.png
 python make_figures.py
 
+# 5. Cold-start test: hold out 10% of movies entirely (none of their ratings are used
+#    in training), as if they were new releases. Retrain the CNN without those movies
+#    -> data/poster_features_cnn_coldstart.npz, models/poster_cnn_coldstart.keras
+python poster_cnn.py --cold-start
+
+# 6. Predict ratings for the held-out movies from each user's average rating plus
+#    poster similarity, with a shuffled-poster control -> results/eval_posters_cnn_coldstart.json
+python poster_model.py evaluate --cold-start
+
 # Optional: recommendations for one user
 python poster_model.py recommend --user-id 42
 ```
@@ -97,7 +106,8 @@ Notes:
 
 - The posters, feature files and saved models are gitignored, so you have to regenerate them on a fresh clone.
 - Any posters that `download_posters.py` can't fetch are listed in `data/posters/missing.csv`. If you run it again, it skips posters that are already on disk.
-- `poster_model.py evaluate --features genre` runs a genre-only control in place of the poster embeddings.
+- `poster_model.py evaluate --features genre` runs a genre-only control in place of the poster embeddings. It also works with `--cold-start` (`results/eval_genre_coldstart.json`).
+- In the cold-start test, new movies have no rating history, so the baseline is each user's average rating instead of the user + movie bias baseline.
 
 ## Reproducibility
 
