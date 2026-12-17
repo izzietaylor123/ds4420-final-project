@@ -4,6 +4,6 @@ pillow
 requests
 tensorflow
 scikit-learn
+scipy
 matplotlib
 torch
-matplotlib
