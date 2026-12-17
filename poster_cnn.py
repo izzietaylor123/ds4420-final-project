@@ -65,6 +65,8 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--emb-act", choices=["relu", "leaky"], default="relu",
                    help="activation of the embedding layer (leaky = LeakyReLU, avoids dead units)")
+    p.add_argument("--cold-start", action="store_true",
+                   help="train without the held-out movies of poster_model.movie_split")
     args = p.parse_args()
 
     from sklearn.metrics import roc_auc_score 
@@ -76,12 +78,23 @@ def main():
     Y, genres = genre_labels(movie_ids)
     print(f"{len(X):,} posters | {args.height}x{args.width}x3 | {len(genres)} genres")
 
-    perm = np.random.default_rng(args.seed).permutation(len(X))
-    n_val = n_test = int(0.15 * len(X))
-    te, va, tr = perm[:n_test], perm[n_test:n_test + n_val], perm[n_test + n_val:]
+    if args.cold_start:
+        # train only on posters of the training movies; the held-out (new) movies are never seen
+        from poster_model import load_ratings, movie_split
+        d = load_ratings()
+        group = movie_split(d["ratings"]["m"].to_numpy(), len(d["movie_ids"]), args.seed)[1]
+        g = pd.Series(group, index=d["movie_ids"]).reindex(movie_ids).to_numpy()
+        pool = np.flatnonzero(g == 0)
+        pool = pool[np.random.default_rng(args.seed).permutation(len(pool))]
+        n_val = int(0.15 * len(pool))
+        va, tr, te = pool[:n_val], pool[n_val:], np.flatnonzero(g == 2)
+    else:
+        perm = np.random.default_rng(args.seed).permutation(len(X))
+        n_val = n_test = int(0.15 * len(X))
+        te, va, tr = perm[:n_test], perm[n_test:n_test + n_val], perm[n_test + n_val:]
 
     model = build_model(args.height, args.width, len(genres), args.emb_dim, emb_act=args.emb_act)
-    suffix = "" if args.emb_act == "relu" else f"_{args.emb_act}"
+    suffix = ("" if args.emb_act == "relu" else f"_{args.emb_act}") + ("_coldstart" if args.cold_start else "")
     out_path = DATA / f"poster_features_cnn{suffix}.npz"
     model_path = MODEL_PATH.with_name(f"poster_cnn{suffix}.keras")
     model.compile(optimizer=keras.optimizers.Adam(args.lr), loss="binary_crossentropy",

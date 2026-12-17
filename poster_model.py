@@ -17,6 +17,17 @@ def split(n, seed=0):
     n_val = n_test = int(0.1 * n)
     return {"test": perm[:n_test], "val": perm[n_test:n_test + n_val], "train": perm[n_test + n_val:]}
 
+
+def movie_split(movie_idx, n_movies, seed=0):
+    """Cold start: hold out whole movies (80/10/10), so val/test movies have no ratings in training.
+    Returns rating-row indices per set and the group of each movie (0 train, 1 val, 2 test)."""
+    perm = np.random.default_rng(seed).permutation(n_movies)
+    n_val = n_test = int(0.1 * n_movies)
+    group = np.zeros(n_movies, dtype=np.int64)
+    group[perm[:n_test]], group[perm[n_test:n_test + n_val]] = 2, 1
+    g = group[movie_idx]
+    return {"train": np.flatnonzero(g == 0), "val": np.flatnonzero(g == 1), "test": np.flatnonzero(g == 2)}, group
+
 KS = [5, 10, 20, 50, 100, 0]
 LAMS = [0.0, 3.0, 10.0, 30.0, 100.0]
 GRID = [(k, lam) for k in KS for lam in LAMS]
@@ -165,8 +176,11 @@ def evaluate(args):
     d = load_ratings(args.sample_users, args.min_movie_ratings, args.seed)
     df, n_users, n_movies = d["ratings"], len(d["user_ids"]), len(d["movie_ids"])
     u, m, r = df["u"].to_numpy(), df["m"].to_numpy(), df["rating"].to_numpy().astype(np.float64)
-    sp = split(len(df), args.seed)
+    sp = movie_split(m, n_movies, args.seed)[0] if args.cold_start else split(len(df), args.seed)
     tr, va, te = sp["train"], sp["val"], sp["test"]
+    if args.cold_start:
+        print(f"cold start: {len(np.unique(m[te])):,} test movies with no training ratings "
+              f"({len(te):,} test ratings)")
 
     F, has = load_features(d["movie_ids"], args.features)
     print(f"features: {args.features}")
@@ -178,10 +192,12 @@ def evaluate(args):
     print("\nbaselines (test RMSE):")
     print(f"  global mean              {rmse(np.full(len(te), mu), r[te]):.4f}")
     print(f"  user mean                {rmse(umean[u[te]], r[te]):.4f}")
-    print(f"  mu + b_u + b_i           {rmse(np.clip(mu + bu[u[te]] + bi[m[te]], .5, 5), r[te]):.4f}")
+    print(f"  mu + b_u + b_i           {rmse(np.clip(mu + bu[u[te]] + bi[m[te]], .5, 5), r[te]):.4f}"
+          + ("   (= mu + b_u: new movies have b_i = 0)" if args.cold_start else ""))
 
     results = {}
-    out = {"features": args.features, "center": args.center,
+    out = {"features": args.features, "center": args.center, "cold_start": args.cold_start,
+           "n_test_ratings": int(len(te)), "n_test_movies": int(len(np.unique(m[te]))),
            "baselines": {"global_mean": rmse(np.full(len(te), mu), r[te]),
                          "user_mean": rmse(umean[u[te]], r[te]),
                          "bias": rmse(np.clip(mu + bu[u[te]] + bi[m[te]], .5, 5), r[te])}}
@@ -217,6 +233,10 @@ def evaluate(args):
 
     RESULTS.mkdir(exist_ok=True)
     tag = args.features.replace(".npz", "").replace("poster_features", "posters").replace("+", "_plus_")
+    if args.cold_start and not tag.endswith("_coldstart"):
+        tag += "_coldstart"
+    if args.center != ("user" if args.cold_start else "bias"):  # non-default centering
+        tag += f"_{args.center}center"
     with open(RESULTS / f"eval_{tag}.json", "w") as f:
         json.dump(out, f, indent=2)
     print(f"saved results/eval_{tag}.json")
@@ -249,11 +269,14 @@ def recommend(args):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("mode", choices=["evaluate", "recommend"])
-    p.add_argument("--features", default="poster_features_cnn.npz",
-                   help="feature file in data/ (own CNN by default; poster_features.npz = ResNet-50), "
+    p.add_argument("--features", default=None,
+                   help="feature file in data/ (own CNN by default; poster_features_resnet50.npz = ResNet-50), "
                         "or 'genre' for the genre-only control")
-    p.add_argument("--center", choices=["bias", "user"], default="bias",
-                   help="bias: mu+b_u+b_i baseline; user: user's mean only (pure poster content)")
+    p.add_argument("--cold-start", action="store_true",
+                   help="hold out whole movies (new movies with no ratings) instead of random ratings")
+    p.add_argument("--center", choices=["bias", "user"], default=None,
+                   help="bias: mu+b_u+b_i baseline; user: user's mean only "
+                        "(default: bias, or user with --cold-start since new movies have no b_i)")
     p.add_argument("--sample-users", type=int, default=20000)
     p.add_argument("--min-movie-ratings", type=int, default=5)
     p.add_argument("--seed", type=int, default=0)
@@ -264,6 +287,12 @@ def main():
     p.add_argument("--top-k", type=int, default=10)
     p.add_argument("--rec-min-ratings", type=int, default=50)
     args = p.parse_args()
+    if args.features is None:  # cold start uses the CNN retrained without the held-out movies
+        args.features = "poster_features_cnn_coldstart.npz" if args.cold_start else "poster_features_cnn.npz"
+    if args.center is None:
+        args.center = "user" if args.cold_start else "bias"
+    if args.cold_start:
+        args.precision_users = 0
     if args.mode == "evaluate":
         evaluate(args)
     else:
